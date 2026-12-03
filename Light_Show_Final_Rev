@@ -1,0 +1,464 @@
+
+# CPE 2300 - RISC-V PWM LED Light Show
+# Optimized for Ripes
+# LED Matrix: Width 8, Height 1
+#
+# SW1 SW0:
+# 00 = Breathing
+# 01 = Chasing
+# 10 = Rainbow
+# 11 = Rainbow Chase
+#
+# SW2:
+# 0 = Average brightness display
+# 1 = Raw PWM on/off display
+
+.data
+.align 2
+
+# Full brightness rainbow colors
+
+rainbow_table:
+    .word 0x00FF0000
+    .word 0x00FF8000
+    .word 0x00FFFF00
+    .word 0x0000FF00
+    .word 0x0000FFFF
+    .word 0x000000FF
+    .word 0x008000FF
+    .word 0x00FF0080
+
+# Medium brightness rainbow colors
+
+rainbow_medium:
+    .word 0x007F0000
+    .word 0x007F4000
+    .word 0x007F7F00
+    .word 0x00007F00
+    .word 0x00007F7F
+    .word 0x0000007F
+    .word 0x0040007F
+    .word 0x007F0040
+
+# Low brightness rainbow colors
+
+rainbow_low:
+    .word 0x002F0000
+    .word 0x002F1800
+    .word 0x002F2F00
+    .word 0x00002F00
+    .word 0x00002F2F
+    .word 0x0000002F
+    .word 0x0018002F
+    .word 0x002F0018
+
+# Precomputed breathing brightness levels
+
+breath_table:
+    .word 0x00000000
+    .word 0x000F0404
+    .word 0x001F0808
+    .word 0x002F0C0C
+    .word 0x003F1010
+    .word 0x004F1414
+    .word 0x005F1818
+    .word 0x006F1C1C
+    .word 0x007F2020
+    .word 0x008F2424
+    .word 0x009F2828
+    .word 0x00AF2C2C
+    .word 0x00BF3030
+    .word 0x00CF3434
+    .word 0x00DF3838
+    .word 0x00EF3C3C
+
+.text
+.globl main
+
+main:
+
+    # I/O addresses
+    li s0, LED_MATRIX_1_BASE
+    li s1, SWITCHES_0_BASE
+
+    # PWM phase
+    li s2, 0
+
+    # Breathing position
+    li s3, 15
+
+    # Breathing direction
+    li s4, -1
+
+    # Chasing position
+    li s7, 0
+
+    # Chasing direction
+    li s8, 1
+
+    # Rainbow position
+    li s9, 0
+
+    # Load lookup table addresses
+    la s10, rainbow_table
+    la s11, breath_table
+
+# Main animation loop
+
+main_loop:
+
+    # Read switches
+    lw s5, 0(s1)
+
+    # SW2 selects PWM mode
+    andi s6, s5, 4
+
+    # SW0 and SW1 select animation
+    andi s5, s5, 3
+
+    beqz s5, effect_breath
+
+    li t0, 1
+    beq s5, t0, effect_chase
+
+    li t0, 2
+    beq s5, t0, effect_rainbow
+
+    j effect_rainbow_chase
+
+# MODE 0: BREATHING
+
+effect_breath:
+
+    # Select average brightness or raw PWM
+    bnez s6, breath_pwm
+
+    # Get precomputed breathing color
+    slli t0, s3, 2
+    add t0, s11, t0
+    lw t1, 0(t0)
+
+    j breath_write
+
+breath_pwm:
+
+    li t1, 0
+
+    bge s2, s3, breath_write
+
+    li t1, 0x00FF4040
+
+breath_write:
+
+    # All LEDs use the same color
+    sw t1, 0(s0)
+    sw t1, 4(s0)
+    sw t1, 8(s0)
+    sw t1, 12(s0)
+    sw t1, 16(s0)
+    sw t1, 20(s0)
+    sw t1, 24(s0)
+    sw t1, 28(s0)
+
+    j frame_complete
+
+# MODE 1: CHASING
+
+effect_chase:
+
+    li t0, 0
+    mv t5, s0
+    li t6, 8
+
+chase_loop:
+
+    # Distance from chasing LED
+    sub t3, s7, t0
+
+    bge t3, zero, chase_distance
+
+    sub t3, zero, t3
+
+chase_distance:
+
+    beqz t3, chase_head
+
+    li t4, 1
+    beq t3, t4, chase_near
+
+    li t4, 2
+    beq t3, t4, chase_far
+
+    li t1, 0
+    li t2, 0
+
+    j chase_display
+
+chase_head:
+
+    li t1, 15
+    li t2, 0x0000EFFF
+
+    j chase_display
+
+chase_near:
+
+    li t1, 8
+    li t2, 0x00007F7F
+
+    j chase_display
+
+chase_far:
+
+    li t1, 3
+    li t2, 0x00002F2F
+
+chase_display:
+
+    beqz s6, chase_write
+
+    # Raw PWM mode
+    li t2, 0
+
+    bge s2, t1, chase_write
+
+    li t2, 0x0000FFFF
+
+chase_write:
+
+    sw t2, 0(t5)
+
+    addi t5, t5, 4
+    addi t0, t0, 1
+
+    blt t0, t6, chase_loop
+
+    j frame_complete
+
+# MODE 2: RAINBOW
+
+effect_rainbow:
+
+    li t0, 0
+    mv t5, s0
+    li t6, 8
+
+rainbow_loop:
+
+    # Calculate rainbow table index
+    add t3, t0, s9
+    andi t3, t3, 7
+    slli t3, t3, 2
+
+    add t4, s10, t3
+    lw t2, 0(t4)
+
+    beqz s6, rainbow_write
+
+    # Raw PWM mode
+    li t1, 15
+
+    blt s2, t1, rainbow_write
+
+    li t2, 0
+
+rainbow_write:
+
+    sw t2, 0(t5)
+
+    addi t5, t5, 4
+    addi t0, t0, 1
+
+    blt t0, t6, rainbow_loop
+
+    j frame_complete
+
+# MODE 3: RAINBOW CHASE
+
+effect_rainbow_chase:
+
+    li t0, 0
+    mv t5, s0
+    li t6, 8
+
+    la a4, rainbow_medium
+    la a5, rainbow_low
+
+rainbow_chase_loop:
+
+    # Calculate rainbow color index
+    add t3, t0, s9
+    andi t3, t3, 7
+    slli t3, t3, 2
+
+    # Calculate distance from chasing head
+    sub t4, s7, t0
+
+    bge t4, zero, rc_distance
+
+    sub t4, zero, t4
+
+rc_distance:
+
+    beqz t4, rc_head
+
+    li t1, 1
+    beq t4, t1, rc_near
+
+    li t1, 2
+    beq t4, t1, rc_far
+
+    li t1, 0
+    li t2, 0
+
+    j rc_display
+
+rc_head:
+
+    li t1, 15
+
+    add a0, s10, t3
+    lw t2, 0(a0)
+
+    j rc_display
+
+rc_near:
+
+    li t1, 8
+
+    add a0, a4, t3
+    lw t2, 0(a0)
+
+    j rc_display
+
+rc_far:
+
+    li t1, 3
+
+    add a0, a5, t3
+    lw t2, 0(a0)
+
+rc_display:
+
+    beqz s6, rc_write
+
+    # Raw PWM mode
+    li t2, 0
+
+    bge s2, t1, rc_write
+
+    add a0, s10, t3
+    lw t2, 0(a0)
+
+rc_write:
+
+    sw t2, 0(t5)
+
+    addi t5, t5, 4
+    addi t0, t0, 1
+
+    blt t0, t6, rainbow_chase_loop
+
+    j frame_complete
+
+# PWM PHASE UPDATE
+
+frame_complete:
+
+    addi s2, s2, 1
+    andi s2, s2, 15
+
+    # Average brightness updates every frame
+    beqz s6, update_animation
+
+    # Raw PWM waits for all 16 phases
+    bnez s2, main_loop
+
+# ANIMATION POSITION UPDATE
+
+update_animation:
+
+    # Update only the active animation
+    beqz s5, update_breath
+
+    li t0, 1
+    beq s5, t0, update_chase
+
+    li t0, 2
+    beq s5, t0, update_rainbow
+
+    j update_rainbow_chase
+
+# Update breathing position
+
+update_breath:
+
+    li t0, 15
+
+    beq s3, t0, breath_reverse
+
+    beqz s3, breath_forward
+
+breath_step:
+
+    add s3, s3, s4
+
+    j main_loop
+
+breath_reverse:
+
+    li s4, -1
+
+    j breath_step
+
+breath_forward:
+
+    li s4, 1
+
+    j breath_step
+
+# Update chasing position
+
+update_chase:
+
+    li t0, 7
+
+    beq s7, t0, chase_reverse
+
+    beqz s7, chase_forward
+
+chase_step:
+
+    add s7, s7, s8
+
+    j main_loop
+
+chase_reverse:
+
+    li s8, -1
+
+    j chase_step
+
+chase_forward:
+
+    li s8, 1
+
+    j chase_step
+
+# Update rainbow position
+
+update_rainbow:
+
+    addi s9, s9, 1
+    andi s9, s9, 7
+
+    j main_loop
+
+# Update rainbow and chasing positions
+
+update_rainbow_chase:
+
+    addi s9, s9, 1
+    andi s9, s9, 7
+
+    j update_chase
